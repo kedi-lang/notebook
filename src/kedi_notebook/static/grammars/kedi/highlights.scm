@@ -95,6 +95,7 @@
 (package_kedi_dependencies "kedi_dependencies" @property)
 (package_dependency value: (package_dependency_value) @string)
 (package_adapters "adapters" @property)
+(package_models "models" @property)
 (package_adapter name: (identifier) @namespace)
 (module_import module: (module_path) @namespace)
 (module_import_name name: (identifier) @variable)
