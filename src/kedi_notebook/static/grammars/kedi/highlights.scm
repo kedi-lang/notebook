@@ -159,6 +159,7 @@
 (subagent_directive name: (identifier) @label)
 (max_agents_directive value: (positive_integer) @number)
 (retries_directive value: (non_negative_integer) @number)
+(tool_reference) @function
 (workflow_directive
   "workflow" @keyword
   value: (identifier) @constant)
