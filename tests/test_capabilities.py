@@ -41,7 +41,7 @@ def test_notebook_capability_cells_preserve_scope_without_leaking_to_another_ses
         cwd=tmp_path,
         explicit_pythons=[sys.executable],
         host_environment=HostEnvironment(),
-        interactive_options={"adapter": NotebookCapabilities(FunctionModel(respond))},
+        interactive_options={"agent": NotebookCapabilities(FunctionModel(respond))},
     )
     try:
         first = manager.create(mode="host", python_id=manager.pythons[0].id)
