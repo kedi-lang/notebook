@@ -25,8 +25,17 @@
 (return_stmt "=" @keyword.return)
 (return_block_stmt "=" @keyword.return)
 
-["@" "~" "<" ">"] @punctuation.special
-["=" ":" "(" ")" "[" "]" "," "|" "->" "*"] @punctuation.delimiter
+["<" ">"] @punctuation.special
+(procedure_def "@" @punctuation.special)
+(validation_block "@" @punctuation.special)
+(type_def "~" @punctuation.special)
+[":" "(" ")" "[" "]" "," "|" "->" "*"] @punctuation.delimiter
+(param "=" @punctuation.delimiter)
+(type_field "=" @punctuation.delimiter)
+(variable_init_stmt "=" @punctuation.delimiter)
+(variable_init_block_stmt "=" @punctuation.delimiter)
+; `=`, `~` and `@` written in template text are text.
+(plain_mark) @string
 ":=" @operator
 ["```"] @punctuation.special
 "`" @punctuation.special
