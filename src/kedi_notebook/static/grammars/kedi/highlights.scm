@@ -60,6 +60,7 @@
 "output" @keyword
 "subagent" @keyword
 "max_agents" @keyword
+"retries" @keyword
 "workflow" @keyword
 "mode" @keyword
 "tools" @keyword
@@ -157,6 +158,7 @@
 (defer_directive value: ["true" "false"] @constant.builtin)
 (subagent_directive name: (identifier) @label)
 (max_agents_directive value: (positive_integer) @number)
+(retries_directive value: (non_negative_integer) @number)
 (workflow_directive
   "workflow" @keyword
   value: (identifier) @constant)
