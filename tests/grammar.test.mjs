@@ -176,3 +176,28 @@ test("shipped WASM parses and highlights a package's Kedi dependencies", async (
     parser.delete();
   }
 });
+
+test("shipped WASM reads arrows and comparisons as template text (kedi#340)", async () => {
+  await Parser.init({
+    locateFile: () => fileURLToPath(new URL("vendor/web-tree-sitter.wasm", staticRoot)),
+  });
+  const language = await Language.load(
+    fileURLToPath(new URL("grammars/kedi/tree-sitter-kedi.wasm", staticRoot)),
+  );
+  const parser = new Parser();
+  parser.setLanguage(language);
+  const plain = parser.parse(
+    ">> Plan: fetch -> parse, a <= b, a >= b, a <- b, a <=> b\n" +
+    ">> Map <x> => <y>\n" +
+    "> if: <x> >= 3\n" +
+    "  > show: yes\n",
+  );
+  const typo = parser.parse(">> Typo <-name> here\n");
+  try {
+    assert.equal(plain.rootNode.hasError, false);
+    assert.equal(typo.rootNode.hasError, true);
+  } finally {
+    plain.delete();
+    typo.delete();
+  }
+});
