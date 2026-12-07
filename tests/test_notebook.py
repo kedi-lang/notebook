@@ -2438,18 +2438,14 @@ def test_a_worker_function_reaches_kedi_with_its_signature(worker: dict[str, Any
     # One object keeps one handle across syncs, so a tool's handle is not evicted by them.
     again = worker["_serializable_namespace"](namespace, ["greet"])["greet"]
     assert again["__kedi_playground_function__"]["handle"] == payload["handle"]
-    # A class is callable too, as in a .kedi file; a non-callable object stays a reference.
+    # A class is not a tool: it stays a reference, like any object without a JSON form.
     worker["_run_block"](
         namespace,
         "class Box:\n    def __init__(self, size: int):\n        self.size = size\n",
         ["Box"],
     )
     box = worker["_serializable_namespace"](namespace, ["Box"])["Box"]
-    assert box["__kedi_playground_function__"]["parameters"][0]["name"] == "size"
-    worker["_run_block"](namespace, "lock = __import__('threading').Lock()\n", ["lock"])
-    assert set(worker["_serializable_namespace"](namespace, ["lock"])["lock"]) == {
-        "__kedi_playground_ref__"
-    }
+    assert set(box) == {"__kedi_playground_ref__"}
 
     result = _call(
         worker,

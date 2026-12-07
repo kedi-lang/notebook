@@ -281,11 +281,14 @@ def _serializable_namespace(
 
 
 def _bridge_value(value: Any) -> Any:
-    """Encode value for the host: JSON, a callable the host can call, or an opaque reference."""
+    """Encode value for the host: JSON, a function the host can call, or an opaque reference.
+
+    A class stays a reference: it is not a tool.
+    """
     try:
         return _to_json(value)
     except TypeError:
-        if callable(value):
+        if callable(value) and not isinstance(value, type):
             return {_FUNCTION_KEY: _function_payload(value)}
         return {_REFERENCE_KEY: _register_object(value)}
 
