@@ -1864,8 +1864,8 @@ def test_sandbox_worker_turns_cyclic_values_into_references() -> None:
     )
     assert created["ok"] is True
     ref = created["env"]["d"]
-    assert set(ref) == {"__kedi_notebook_ref__"}
-    handle = ref["__kedi_notebook_ref__"]
+    assert set(ref) == {"__kedi_playground_ref__"}
+    handle = ref["__kedi_playground_ref__"]
     assert isinstance(handle, str)
     assert worker._OBJECT_REGISTRY[handle]["self"] is worker._OBJECT_REGISTRY[handle]
 
@@ -1931,8 +1931,8 @@ def test_pyodide_worker_turns_cyclic_values_into_references(
     driver["_run_block"](namespace, 'd = {}\nd["self"] = d', ["d"])
     encoded = driver["_serializable_namespace"](namespace, ["d"])
 
-    assert set(encoded["d"]) == {"__kedi_notebook_ref__"}
-    handle = encoded["d"]["__kedi_notebook_ref__"]
+    assert set(encoded["d"]) == {"__kedi_playground_ref__"}
+    handle = encoded["d"]["__kedi_playground_ref__"]
     assert driver["_OBJECT_REGISTRY"][handle] is namespace["d"]
     with pytest.raises(TypeError, match="Cyclic"):
         driver["_to_json"](namespace["d"])
@@ -2384,3 +2384,222 @@ def test_notebook_host_terminal_pipes_through_shell(tmp_path: Path) -> None:
     assert "".join(event["text"] for event in outputs) == f"{sys.prefix}\ngoodbye\n"
     result = [event for event in events if event.get("type") == "result"][0]
     assert result["ok"] is True
+
+
+# A function defined in the notebook's Python is a tool, as in the CLI (#362).
+
+
+def _host_worker(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    import kedi_notebook.sandbox_worker as worker
+
+    return vars(worker)
+
+
+@pytest.fixture(params=["host", "browser"])
+def worker(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Both workers' namespaces: the host process worker, and Pyodide's driver in CPython."""
+    load = _host_worker if request.param == "host" else _load_pyodide_driver_namespace
+    return load(monkeypatch)
+
+
+def _call(worker: dict[str, Any], namespace: dict[str, Any], request: dict[str, Any]) -> Any:
+    return worker["_call_function"](request, namespace)
+
+
+def test_a_worker_function_reaches_kedi_with_its_signature(worker: dict[str, Any]) -> None:
+    namespace: dict[str, Any] = {}
+    worker["_run_block"](
+        namespace,
+        "import datetime\n"
+        "def greet(name: str, *, punctuation: str = '!', when: datetime.date = datetime.date.min)"
+        " -> str:\n    'Greet someone.'\n    return 'hi ' + name + punctuation\n",
+        ["greet", "datetime"],
+    )
+    encoded = worker["_serializable_namespace"](namespace, ["greet"])["greet"]
+    payload = encoded["__kedi_playground_function__"]
+    assert (payload["name"], payload["doc"]) == ("greet", "Greet someone.")
+    assert payload["parameters"] == [
+        {
+            "name": "name",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "annotation": {"kind": "builtin", "name": "str"},
+        },
+        {
+            "name": "punctuation",
+            "kind": "KEYWORD_ONLY",
+            "annotation": {"kind": "builtin", "name": "str"},
+            "hasDefault": True,
+            "default": "!",
+        },
+        # A type and a default that cannot cross are left out; the default stays the worker's.
+        {"name": "when", "kind": "KEYWORD_ONLY", "hasDefault": True},
+    ]
+    assert payload["returns"] == {"kind": "builtin", "name": "str"}
+    # One object keeps one handle across syncs, so a tool's handle is not evicted by them.
+    again = worker["_serializable_namespace"](namespace, ["greet"])["greet"]
+    assert again["__kedi_playground_function__"]["handle"] == payload["handle"]
+    # A class stays an opaque reference.
+    worker["_run_block"](namespace, "class Box:\n    pass\n", ["Box"])
+    assert set(worker["_serializable_namespace"](namespace, ["Box"])["Box"]) == {
+        "__kedi_playground_ref__"
+    }
+
+    result = _call(
+        worker,
+        namespace,
+        {
+            "function": {"__kedi_playground_ref__": payload["handle"]},
+            "args": ["Ada"],
+            "kwargs": {"punctuation": "?"},
+            "syncNames": [],
+        },
+    )
+    assert result == {"ok": True, "result": "hi Ada?", "env": {}}
+
+
+def test_a_worker_function_call_returns_the_module_names_it_changed(
+    worker: dict[str, Any],
+) -> None:
+    namespace: dict[str, Any] = {}
+    worker["_run_block"](
+        namespace,
+        "calls = []\nlimit = 3\ndef note(text):\n    calls.append(text)\n    return len(calls)\n",
+        ["calls", "limit", "note"],
+    )
+    handle = worker["_register_object"](namespace["note"])
+    request = {
+        "function": {"__kedi_playground_ref__": handle},
+        "args": ["first"],
+        "kwargs": {},
+        "syncNames": ["calls", "limit", "note", "_private", "missing"],
+    }
+    assert _call(worker, namespace, request) == {
+        "ok": True,
+        "result": 1,
+        "env": {"calls": ["first"]},
+    }
+    # A reference from before the key's rename still resolves.
+    legacy = {**request, "function": {"__kedi_notebook_ref__": handle}, "args": ["second"]}
+    assert _call(worker, namespace, legacy)["env"] == {"calls": ["first", "second"]}
+
+
+def test_a_worker_function_without_a_signature_takes_any_arguments(
+    worker: dict[str, Any],
+) -> None:
+    class Opaque:
+        __signature__ = "not a signature"
+
+        def __call__(self, *args: Any) -> str:
+            return "called"
+
+    payload = worker["_function_payload"](Opaque())
+    assert "parameters" not in payload
+    assert payload["name"] == "Opaque"
+
+
+def test_the_host_worker_awaits_an_async_function() -> None:
+    import kedi_notebook.sandbox_worker as worker
+
+    namespace: dict[str, Any] = {}
+    worker._run_block(
+        namespace,
+        "import asyncio\n"
+        "async def fetch(city):\n    await asyncio.sleep(0)\n    return 'rows of ' + city\n",
+        ["fetch"],
+    )
+    handle = worker._register_object(namespace["fetch"])
+    result = worker._call_function(
+        {"function": {"__kedi_playground_ref__": handle}, "args": ["Van"], "kwargs": {}}, namespace
+    )
+    assert result["result"] == "rows of Van"
+
+
+def test_the_browser_worker_refuses_an_async_function_it_cannot_wait_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types as stdlib_types
+
+    driver = _load_pyodide_driver_namespace(monkeypatch)
+
+    async def fetch() -> str:
+        return "rows"
+
+    # Without JSPI the browser cannot block on a coroutine; outside Pyodide there is no module.
+    for ffi in (None, stdlib_types.SimpleNamespace(can_run_sync=lambda: False, run_sync=None)):
+        if ffi is None:
+            monkeypatch.delitem(sys.modules, "pyodide.ffi", raising=False)
+            monkeypatch.setitem(sys.modules, "pyodide", None)
+        else:
+            monkeypatch.setitem(sys.modules, "pyodide", stdlib_types.ModuleType("pyodide"))
+            monkeypatch.setitem(sys.modules, "pyodide.ffi", ffi)
+        coroutine = fetch()
+        with pytest.raises(TypeError, match="cannot wait for an async function"):
+            driver["_run_awaitable"](coroutine)
+        assert coroutine.cr_frame is None  # closed, not left unawaited
+
+    ready = stdlib_types.SimpleNamespace(
+        can_run_sync=lambda: True, run_sync=lambda awaitable: "ran"
+    )
+    monkeypatch.setitem(sys.modules, "pyodide.ffi", ready)
+    coroutine = fetch()
+    assert driver["_run_awaitable"](coroutine) == "ran"
+    coroutine.close()
+
+
+def _host_session(tmp_path: Path) -> tuple[NotebookSessionManager, Any]:
+    manager = NotebookSessionManager(
+        cwd=tmp_path,
+        explicit_pythons=[sys.executable],
+        host_environment=_PASSTHROUGH_HOST_ENVIRONMENT,
+    )
+    return manager, manager.create(mode="host", python_id=manager.pythons[0].id)
+
+
+_AGENT = "> agent: pydantic\n> model: test\n> approval: allow\n> artifacts:\n    enabled: false\n"
+
+
+def test_host_notebook_function_is_a_capability_tool(tmp_path: Path) -> None:
+    # The cell from #362: a capability uses a function from the cell's Python block.
+    source = (
+        "```\ncalls = []\n\ndef greet(name):\n    calls.append(name)\n"
+        "    print(f'Hello {name}')\n```\n\n"
+        + _AGENT
+        + "\n> capability: advisor:\n  > use: `greet`\n\n> use: advisor\n\n"
+        ">> Use advisor to greet Alice\n"
+    )
+    manager, session = _host_session(tmp_path)
+    try:
+        first = session.execute(cell_id="tool", source=source)
+        after = session.execute(cell_id="after", source="> show: `calls`")
+    finally:
+        manager.close_all()
+
+    assert first["ok"] is True, first.get("error")
+    assert first["stdout"].startswith("Hello a\n")
+    # What the tool changed in module state stays changed for later cells.
+    assert (after["ok"], after["stdout"]) == (True, "['a']\n")
+
+
+def test_host_notebook_tool_called_from_a_procedure_inside_python(tmp_path: Path) -> None:
+    # Python calls a procedure whose model call uses the Python function as a tool.
+    manager, session = _host_session(tmp_path)
+    try:
+        defined = session.execute(
+            cell_id="define",
+            source="```\ncalls = []\n\ndef greet(name: str) -> str:\n"
+            "    calls.append(name)\n    return 'hi ' + name\n```\n",
+        )
+        nested = session.execute(
+            cell_id="nested",
+            source="@ask() -> str:\n"
+            + "".join(f"  {line}\n" for line in _AGENT.splitlines())
+            + "  > use: greet\n  [a] << Greet Bob\n  = <a>\n\n"
+            "```\nprint('block got', ask())\n```\n",
+        )
+        after = session.execute(cell_id="after", source="> show: `calls`")
+    finally:
+        manager.close_all()
+
+    assert defined["ok"] is True
+    assert (nested["ok"], nested["stdout"]) == (True, 'block got {"greet":"hi a"}\n')
+    assert (after["ok"], after["stdout"]) == (True, "['a']\n")

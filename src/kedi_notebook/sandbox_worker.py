@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import builtins
 import contextlib
+import inspect
 import io
 import itertools
 import json
@@ -30,7 +32,9 @@ except ImportError:
 else:
     base_model_type = _BaseModel
 
-_REFERENCE_KEY = "__kedi_notebook_ref__"
+_REFERENCE_KEY = "__kedi_playground_ref__"  # kedi.executors.playground
+_LEGACY_REFERENCE_KEY = "__kedi_notebook_ref__"  # before Kedi read references
+_FUNCTION_KEY = "__kedi_playground_function__"
 _PROCEDURE_KEY = "__kedi_playground_procedure__"
 _MEDIA_KEY = "__kedi_media__"  # kedi.media.BRIDGE_KEY
 _RESPONSE_PREFIX = "__KEDI_NOTEBOOK_RESPONSE__"
@@ -39,6 +43,8 @@ _OBJECT_REGISTRY: dict[str, Any] = {}
 # so an id-based handle could later resolve to a different object.
 _NEXT_HANDLE = itertools.count(1)
 _MAX_OBJECT_REGISTRY = 1024
+# Per procedure call in progress: the module names a tool call changed meanwhile.
+_CALL_CHANGES: list[dict[str, Any]] = []
 # The bridge protocol keeps the process streams while user output is redirected.
 _PROTOCOL_IN = sys.stdin
 _PROTOCOL_OUT = sys.stdout
@@ -111,12 +117,14 @@ def _from_json(value: Any) -> Any:
             except ImportError as exc:
                 raise RuntimeError("Media values need Kedi installed in this Python") from exc
             return from_bridge(value[_MEDIA_KEY])
-        if set(value) == {_REFERENCE_KEY}:
-            handle = value[_REFERENCE_KEY]
+        if set(value) in ({_REFERENCE_KEY}, {_LEGACY_REFERENCE_KEY}):
+            handle = value.get(_REFERENCE_KEY, value.get(_LEGACY_REFERENCE_KEY))
             try:
-                return _OBJECT_REGISTRY[handle]
+                # A use keeps the object: the least recently used one is evicted first.
+                _OBJECT_REGISTRY[handle] = _OBJECT_REGISTRY.pop(handle)
             except KeyError as exc:
                 raise RuntimeError("Sandbox object reference is no longer available") from exc
+            return _OBJECT_REGISTRY[handle]
         return _KediAttrDict({key: _from_json(item) for key, item in value.items()})
     if isinstance(value, list):
         return [_from_json(item) for item in value]
@@ -159,7 +167,11 @@ def _to_json(value: Any, _seen: frozenset[int] = frozenset()) -> Any:
 
 
 def _register_object(value: Any) -> str:
-    """Keep ``value`` across the bridge, evicting the oldest entry when full."""
+    """Keep ``value`` across the bridge under one handle, evicting the least recently used."""
+    for held_handle, held in _OBJECT_REGISTRY.items():
+        if held is value:
+            _OBJECT_REGISTRY[held_handle] = _OBJECT_REGISTRY.pop(held_handle)
+            return held_handle
     handle = str(next(_NEXT_HANDLE))
     if len(_OBJECT_REGISTRY) >= _MAX_OBJECT_REGISTRY:
         _OBJECT_REGISTRY.pop(next(iter(_OBJECT_REGISTRY)))
@@ -256,13 +268,95 @@ def _serializable_namespace(
         if name.startswith("_") or name not in namespace:
             continue
         value = namespace[name]
-        try:
-            encoded = _to_json(value)
-        except TypeError:
-            encoded = {_REFERENCE_KEY: _register_object(value)}
+        encoded = _bridge_value(value)
         if installed is None or name not in installed or installed[name] != encoded:
             result[name] = encoded
     return result
+
+
+def _bridge_value(value: Any) -> Any:
+    """Encode value for the host: JSON, a callable the host can call, or an opaque reference."""
+    try:
+        return _to_json(value)
+    except TypeError:
+        if callable(value) and not isinstance(value, type):
+            return {_FUNCTION_KEY: _function_payload(value)}
+        return {_REFERENCE_KEY: _register_object(value)}
+
+
+def _function_payload(value: Any) -> dict[str, Any]:
+    """A callable's handle, name, docstring and parameters, so Kedi can offer it as a tool."""
+    payload: dict[str, Any] = {
+        "handle": _register_object(value),
+        "name": getattr(value, "__name__", None) or type(value).__name__,
+        "doc": inspect.getdoc(value),
+    }
+    try:
+        signature = inspect.signature(value)
+    except (TypeError, ValueError):
+        return payload
+    try:
+        hints = typing.get_type_hints(value)
+    except Exception:
+        hints: dict[str, Any] = {}
+    parameters: list[dict[str, Any]] = []
+    for parameter in signature.parameters.values():
+        item: dict[str, Any] = {"name": parameter.name, "kind": parameter.kind.name}
+        annotation = _annotation_descriptor(hints.get(parameter.name, parameter.annotation))
+        if annotation is not None:
+            item["annotation"] = annotation
+        if parameter.default is not inspect.Parameter.empty:
+            item["hasDefault"] = True
+            try:
+                item["default"] = _to_json(parameter.default)
+            except TypeError:
+                pass
+        parameters.append(item)
+    payload["parameters"] = parameters
+    returns = _annotation_descriptor(hints.get("return", signature.return_annotation))
+    if returns is not None:
+        payload["returns"] = returns
+    return payload
+
+
+def _annotation_descriptor(annotation: Any) -> dict[str, Any] | None:
+    """The descriptor of a parameter's type; one that cannot cross is left out."""
+    if annotation is inspect.Parameter.empty or isinstance(annotation, str):
+        return None
+    try:
+        return _type_descriptor(annotation)
+    except TypeError:
+        return None
+
+
+def _call_function(request: Mapping[str, Any], namespace: dict[str, Any]) -> dict[str, Any]:
+    """Run a call_function request: call the referenced callable with the given arguments.
+
+    Module names the host mirrors come back when the call changed them, as after a block.
+    """
+    names = request.get("syncNames", [])
+    before = {
+        name: _bridge_value(namespace[name])
+        for name in names
+        if name in namespace and not name.startswith("_")
+    }
+    function = _from_json(request["function"])
+    args = _from_json(request.get("args", []))
+    kwargs = _from_json(request.get("kwargs", {}))
+    result = function(*args, **kwargs)
+    if inspect.isawaitable(result):
+        result = _run_awaitable(result)
+    changed = _serializable_namespace(namespace, names, before)
+    if _CALL_CHANGES:
+        _CALL_CHANGES[-1].update({name: namespace[name] for name in changed})
+    return {"ok": True, "result": _bridge_value(result), "env": changed}
+
+
+def _run_awaitable(awaitable: Any) -> Any:
+    async def wait() -> Any:
+        return await awaitable
+
+    return asyncio.run(wait())
 
 
 def _send(message: Mapping[str, Any]) -> None:
@@ -302,13 +396,20 @@ def _call_procedure(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) ->
     # Like a Kedi procedure called from in-process Python, the caller keeps its own view
     # of the namespace; nested requests install the runtime's values for the procedure.
     snapshot = dict(_USER_NAMESPACE)
+    _CALL_CHANGES.append({})
     try:
         reply = _exchange(message)
         while reply.get("operation") != "procedure_result":
             reply = _exchange(handle_request(reply))
     finally:
+        changes = _CALL_CHANGES.pop()
         _USER_NAMESPACE.clear()
         _USER_NAMESPACE.update(snapshot)
+        # A tool the procedure called changed these module names: the caller sees it, as
+        # in-process Python sees a change to a shared object.
+        _USER_NAMESPACE.update(changes)
+        if _CALL_CHANGES:
+            _CALL_CHANGES[-1].update(changes)
     if reply.get("ok") is True:
         return _from_json(reply.get("result"))
     raise KediProcedureError(f"{reply.get('errorType') or 'Error'}: {reply.get('error') or ''}")
@@ -367,6 +468,8 @@ def execute_request(request: Mapping[str, Any]) -> dict[str, Any]:
             return {"ok": True, "result": _to_json(value), "env": {}}
         except TypeError:
             return {"ok": True, "type": _type_descriptor(value), "env": {}}
+    elif action == "call_function":
+        return _call_function(request, _USER_NAMESPACE)
     else:
         raise ValueError(f"Unknown sandbox action: {action!r}")
 
