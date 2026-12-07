@@ -2438,9 +2438,16 @@ def test_a_worker_function_reaches_kedi_with_its_signature(worker: dict[str, Any
     # One object keeps one handle across syncs, so a tool's handle is not evicted by them.
     again = worker["_serializable_namespace"](namespace, ["greet"])["greet"]
     assert again["__kedi_playground_function__"]["handle"] == payload["handle"]
-    # A class stays an opaque reference.
-    worker["_run_block"](namespace, "class Box:\n    pass\n", ["Box"])
-    assert set(worker["_serializable_namespace"](namespace, ["Box"])["Box"]) == {
+    # A class is callable too, as in a .kedi file; a non-callable object stays a reference.
+    worker["_run_block"](
+        namespace,
+        "class Box:\n    def __init__(self, size: int):\n        self.size = size\n",
+        ["Box"],
+    )
+    box = worker["_serializable_namespace"](namespace, ["Box"])["Box"]
+    assert box["__kedi_playground_function__"]["parameters"][0]["name"] == "size"
+    worker["_run_block"](namespace, "lock = __import__('threading').Lock()\n", ["lock"])
+    assert set(worker["_serializable_namespace"](namespace, ["lock"])["lock"]) == {
         "__kedi_playground_ref__"
     }
 
@@ -2454,7 +2461,14 @@ def test_a_worker_function_reaches_kedi_with_its_signature(worker: dict[str, Any
             "syncNames": [],
         },
     )
-    assert result == {"ok": True, "result": "hi Ada?", "env": {}}
+    assert (result["ok"], result["result"], result["env"]) == (True, "hi Ada?", {})
+    # Each reply carries its order and the worker that sent it.
+    again_request = {"function": {"__kedi_playground_ref__": payload["handle"]}, "args": ["Bo"]}
+    second = _call(worker, namespace, again_request)
+    assert second["sequence"] > result["sequence"]
+    assert second["worker"] == result["worker"]
+    # A Kedi that does not read functions sends one back as it received it.
+    assert worker["_from_json"](encoded) is namespace["greet"]
 
 
 def test_a_worker_function_call_returns_the_module_names_it_changed(
@@ -2473,11 +2487,8 @@ def test_a_worker_function_call_returns_the_module_names_it_changed(
         "kwargs": {},
         "syncNames": ["calls", "limit", "note", "_private", "missing"],
     }
-    assert _call(worker, namespace, request) == {
-        "ok": True,
-        "result": 1,
-        "env": {"calls": ["first"]},
-    }
+    first = _call(worker, namespace, request)
+    assert (first["result"], first["env"]) == (1, {"calls": ["first"]})
     # A reference from before the key's rename still resolves.
     legacy = {**request, "function": {"__kedi_notebook_ref__": handle}, "args": ["second"]}
     assert _call(worker, namespace, legacy)["env"] == {"calls": ["first", "second"]}
@@ -2514,36 +2525,16 @@ def test_the_host_worker_awaits_an_async_function() -> None:
     assert result["result"] == "rows of Van"
 
 
-def test_the_browser_worker_refuses_an_async_function_it_cannot_wait_for(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import types as stdlib_types
-
+def test_the_browser_worker_refuses_an_async_function(monkeypatch: pytest.MonkeyPatch) -> None:
     driver = _load_pyodide_driver_namespace(monkeypatch)
 
     async def fetch() -> str:
         return "rows"
 
-    # Without JSPI the browser cannot block on a coroutine; outside Pyodide there is no module.
-    for ffi in (None, stdlib_types.SimpleNamespace(can_run_sync=lambda: False, run_sync=None)):
-        if ffi is None:
-            monkeypatch.delitem(sys.modules, "pyodide.ffi", raising=False)
-            monkeypatch.setitem(sys.modules, "pyodide", None)
-        else:
-            monkeypatch.setitem(sys.modules, "pyodide", stdlib_types.ModuleType("pyodide"))
-            monkeypatch.setitem(sys.modules, "pyodide.ffi", ffi)
-        coroutine = fetch()
-        with pytest.raises(TypeError, match="cannot wait for an async function"):
-            driver["_run_awaitable"](coroutine)
-        assert coroutine.cr_frame is None  # closed, not left unawaited
-
-    ready = stdlib_types.SimpleNamespace(
-        can_run_sync=lambda: True, run_sync=lambda awaitable: "ran"
-    )
-    monkeypatch.setitem(sys.modules, "pyodide.ffi", ready)
     coroutine = fetch()
-    assert driver["_run_awaitable"](coroutine) == "ran"
-    coroutine.close()
+    with pytest.raises(TypeError, match="cannot wait for an async function"):
+        driver["_run_awaitable"](coroutine)
+    assert coroutine.cr_frame is None  # closed, not left unawaited
 
 
 def _host_session(tmp_path: Path) -> tuple[NotebookSessionManager, Any]:
@@ -2603,3 +2594,55 @@ def test_host_notebook_tool_called_from_a_procedure_inside_python(tmp_path: Path
     assert defined["ok"] is True
     assert (nested["ok"], nested["stdout"]) == (True, 'block got {"greet":"hi a"}\n')
     assert (after["ok"], after["stdout"]) == (True, "['a']\n")
+
+
+def test_a_change_a_tool_makes_during_a_procedure_reaches_its_python_caller(
+    worker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a procedure runs, Kedi installs its own copy of a module value; the tool changes
+    that copy, and the Python that called the procedure then sees the change."""
+    import io
+
+    namespace: dict[str, Any] = {"__builtins__": builtins}
+    worker["_run_block"](
+        namespace,
+        "calls = ['before']\ndef note(text):\n    calls.append(text)\n",
+        ["calls", "note"],
+    )
+    note = {"__kedi_playground_ref__": worker["_register_object"](namespace["note"])}
+    replies = iter(
+        [
+            # The procedure's own inline Python: Kedi installs its copy of calls.
+            {
+                "operation": "python",
+                "action": "execute_side_effects",
+                "code": "pass",
+                "env": {"calls": ["before"]},
+                "syncNames": [],
+            },
+            # Its model call uses the tool.
+            {
+                "operation": "python",
+                "action": "call_function",
+                "code": "",
+                "env": {},
+                "function": note,
+                "args": ["during"],
+                "kwargs": {},
+                "syncNames": ["calls"],
+            },
+            {"operation": "procedure_result", "ok": True, "result": None},
+        ]
+    )
+    if "kediExchange" in worker:
+        monkeypatch.setitem(worker, "kediExchange", lambda message: json.dumps(next(replies)))
+        monkeypatch.setitem(worker, "__kedi_user_namespace", namespace)
+    else:
+        monkeypatch.setitem(worker, "_exchange", lambda message: next(replies))
+        monkeypatch.setitem(worker, "_USER_NAMESPACE", namespace)
+    worker["_CAPTURES"].append((io.StringIO(), io.StringIO()))
+    try:
+        worker["_call_procedure"]("ask", (), {})
+    finally:
+        worker["_CAPTURES"].pop()
+    assert namespace["calls"] == ["before", "during"]

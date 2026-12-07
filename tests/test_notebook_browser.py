@@ -599,3 +599,45 @@ def test_media_values_preview_and_cross_the_host_bridge(notebook_url: str, tmp_p
         assert audio.get_attribute("src") == f"data:audio/wav;base64,{wav}"
         assert page_errors == []
         browser.close()
+
+
+def test_browser_python_function_is_a_tool(notebook_url: str) -> None:
+    # The cell from kedi-lang/kedi#362, in the default browser runtime.
+    chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    executable = os.environ.get("KEDI_NOTEBOOK_BROWSER")
+    if executable is None and chrome.is_file():
+        executable = str(chrome)
+
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(
+            headless=True,
+            **({"executable_path": executable} if executable else {}),
+        )
+        page = browser.new_page(viewport={"width": 1200, "height": 800})
+        page.goto(notebook_url, wait_until="networkidle", timeout=120_000)
+        cell = page.locator(".cell").first
+        run_button = cell.locator('button[aria-label="Run cell"]')
+        output = cell.locator(".output-content").last
+
+        def run(source: str) -> None:
+            page.evaluate(
+                "source => globalThis.monaco.editor.getModels().at(-1).setValue(source)",
+                source,
+            )
+            run_button.click()
+
+        agent = (
+            "> agent: pydantic\n> model: test\n> approval: allow\n"
+            "> artifacts:\n    enabled: false\n"
+        )
+        run(
+            "```\ncalls = []\n\ndef greet(name):\n    calls.append(name)\n"
+            "    print(f'Hello {name}')\n```\n\n"
+            + agent
+            + "\n> capability: advisor:\n  > use: `greet`\n\n> use: advisor\n\n"
+            ">> Use advisor to greet Alice\n"
+        )
+        playwright.expect(output).to_have_text("Hello a", timeout=60_000)
+        run("> show: `calls`")
+        playwright.expect(output).to_have_text("['a']", timeout=60_000)
+        browser.close()

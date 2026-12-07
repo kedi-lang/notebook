@@ -13,6 +13,7 @@ import sys
 import traceback
 import types
 import typing
+import uuid
 from collections.abc import Mapping
 from typing import Any
 
@@ -45,6 +46,8 @@ _NEXT_HANDLE = itertools.count(1)
 _MAX_OBJECT_REGISTRY = 1024
 # Per procedure call in progress: the module names a tool call changed meanwhile.
 _CALL_CHANGES: list[dict[str, Any]] = []
+_CALL_SEQUENCE = itertools.count(1)
+_WORKER_ID = uuid.uuid4().hex
 # The bridge protocol keeps the process streams while user output is redirected.
 _PROTOCOL_IN = sys.stdin
 _PROTOCOL_OUT = sys.stdout
@@ -117,6 +120,9 @@ def _from_json(value: Any) -> Any:
             except ImportError as exc:
                 raise RuntimeError("Media values need Kedi installed in this Python") from exc
             return from_bridge(value[_MEDIA_KEY])
+        if set(value) == {_FUNCTION_KEY} and isinstance(value[_FUNCTION_KEY], dict):
+            # A Kedi that does not read functions sends one back as it received it.
+            value = {_REFERENCE_KEY: value[_FUNCTION_KEY].get("handle")}
         if set(value) in ({_REFERENCE_KEY}, {_LEGACY_REFERENCE_KEY}):
             handle = value.get(_REFERENCE_KEY, value.get(_LEGACY_REFERENCE_KEY))
             try:
@@ -279,7 +285,7 @@ def _bridge_value(value: Any) -> Any:
     try:
         return _to_json(value)
     except TypeError:
-        if callable(value) and not isinstance(value, type):
+        if callable(value):
             return {_FUNCTION_KEY: _function_payload(value)}
         return {_REFERENCE_KEY: _register_object(value)}
 
@@ -349,7 +355,18 @@ def _call_function(request: Mapping[str, Any], namespace: dict[str, Any]) -> dic
     changed = _serializable_namespace(namespace, names, before)
     if _CALL_CHANGES:
         _CALL_CHANGES[-1].update({name: namespace[name] for name in changed})
-    return {"ok": True, "result": _bridge_value(result), "env": changed}
+    return {
+        "ok": True,
+        "result": _bridge_value(result),
+        "env": changed,
+        # Concurrent calls reach the host in any order; it keeps the latest value per name.
+        "sequence": _next_call_sequence(),
+        "worker": _WORKER_ID,
+    }
+
+
+def _next_call_sequence() -> int:
+    return next(_CALL_SEQUENCE)
 
 
 def _run_awaitable(awaitable: Any) -> Any:

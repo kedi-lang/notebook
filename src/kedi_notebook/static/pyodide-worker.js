@@ -282,6 +282,7 @@ import traceback
 import types
 import typing
 import typing_extensions
+import uuid
 
 from js import kediExchange, kediStreamOutput
 from pydantic import BaseModel
@@ -297,6 +298,8 @@ _NEXT_HANDLE = globals().setdefault("__kedi_object_registry_next", [1])
 _MAX_OBJECT_REGISTRY = 1024
 # Per procedure call in progress: the module names a tool call changed meanwhile.
 _CALL_CHANGES = []
+_CALL_SEQUENCE = globals().setdefault("__kedi_call_sequence", [0])
+_WORKER_ID = globals().setdefault("__kedi_worker_id", uuid.uuid4().hex)
 # Output captured by each request being handled; nested requests stack on top.
 _CAPTURES = []
 # Requests whose Python may write Kedi bindings: only changed values are sent back.
@@ -332,6 +335,9 @@ def _from_json(value):
     if isinstance(value, dict):
         if set(value) == {_PROCEDURE_KEY}:
             return _KediProcedure(value[_PROCEDURE_KEY])
+        if set(value) == {_FUNCTION_KEY} and isinstance(value[_FUNCTION_KEY], dict):
+            # A Kedi that does not read functions sends one back as it received it.
+            value = {_REFERENCE_KEY: value[_FUNCTION_KEY].get("handle")}
         if set(value) in ({_REFERENCE_KEY}, {_LEGACY_REFERENCE_KEY}):
             handle = value.get(_REFERENCE_KEY, value.get(_LEGACY_REFERENCE_KEY))
             try:
@@ -498,7 +504,7 @@ def _bridge_value(value):
     try:
         return _to_json(value)
     except TypeError:
-        if callable(value) and not isinstance(value, type):
+        if callable(value):
             return {_FUNCTION_KEY: _function_payload(value)}
         return {_REFERENCE_KEY: _register_object(value)}
 
@@ -568,23 +574,30 @@ def _call_function(request, namespace):
     changed = _serializable_namespace(namespace, names, before)
     if _CALL_CHANGES:
         _CALL_CHANGES[-1].update({name: namespace[name] for name in changed})
-    return {"ok": True, "result": _bridge_value(result), "env": changed}
+    return {
+        "ok": True,
+        "result": _bridge_value(result),
+        "env": changed,
+        # Concurrent calls reach the host in any order; it keeps the latest value per name.
+        "sequence": _next_call_sequence(),
+        "worker": _WORKER_ID,
+    }
+
+
+def _next_call_sequence():
+    _CALL_SEQUENCE[0] += 1
+    return _CALL_SEQUENCE[0]
 
 
 def _run_awaitable(awaitable):
-    try:
-        from pyodide.ffi import can_run_sync, run_sync
-    except ImportError:
-        can_run_sync = None
-    if can_run_sync is None or not can_run_sync():
-        close = getattr(awaitable, "close", None)
-        if close is not None:
-            close()
-        raise TypeError(
-            "This browser cannot wait for an async function from synchronous code; "
-            "use a synchronous function, or the host Python runtime"
-        )
-    return run_sync(awaitable)
+    # Requests run synchronously (pyodide.runPython), so the worker cannot wait for one.
+    close = getattr(awaitable, "close", None)
+    if close is not None:
+        close()
+    raise TypeError(
+        "The browser runtime cannot wait for an async function; "
+        "use a synchronous function, or the host Python runtime"
+    )
 
 
 def _take(buffer):
