@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -313,6 +314,55 @@ def test_notebook_cell_lifecycle_streaming_and_interrupt(notebook_url: str) -> N
             if "Content Security Policy" in error or "Model is disposed" in error
         ]
         browser.close()
+
+
+def test_cell_output_appears_while_the_cell_runs(notebook_url: str, tmp_path: Path) -> None:
+    chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    executable = os.environ.get("KEDI_NOTEBOOK_BROWSER")
+    if executable is None and chrome.is_file():
+        executable = str(chrome)
+    # The cell waits for the test, which goes on only once the first line is visible:
+    # output that arrived with the result would time the cell out instead.
+    source = (
+        "> show: first\n"
+        "```\n"
+        "import pathlib, time\n"
+        "for _ in range(600):\n"
+        "    if pathlib.Path('go').exists():\n"
+        "        break\n"
+        "    time.sleep(0.05)\n"
+        "else:\n"
+        "    raise TimeoutError('the first line was not shown while the cell ran')\n"
+        "```\n"
+        "> show: second"
+    )
+
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(
+            headless=True,
+            **({"executable_path": executable} if executable else {}),
+        )
+        try:
+            page = browser.new_page()
+            page.goto(notebook_url, wait_until="networkidle", timeout=120_000)
+            host = page.locator('#runtime-select option[data-mode="host"]').first
+            page.select_option("#runtime-select", host.get_attribute("value"))
+            page.locator("#add-cell").click()
+            cell = page.locator(".cell").nth(1)
+            page.evaluate(
+                "source => globalThis.monaco.editor.getModels().at(-1).setValue(source)",
+                source,
+            )
+            cell.locator('button[aria-label="Run cell"]').click()
+            playwright.expect(cell.locator(".output-content")).to_have_text("first", timeout=30_000)
+            playwright.expect(cell).to_have_class(re.compile(r"\brunning\b"))
+            (tmp_path / "go").touch()
+            playwright.expect(cell.locator(".output-content")).to_have_text(
+                "first\nsecond", timeout=30_000
+            )
+            playwright.expect(cell).to_have_class(re.compile(r"\bsuccess\b"))
+        finally:
+            browser.close()
 
 
 def test_browser_runtime_uses_vendored_pyodide(notebook_url: str) -> None:

@@ -553,10 +553,7 @@ async function runCell(cellId) {
       body: JSON.stringify({ cellId: cell.id, source: cell.source }),
       signal: activeRequestController.signal,
     };
-    const payload =
-      kind === "terminal"
-        ? await fetchTerminalStream(endpoint, request, cell)
-        : await fetchJson(endpoint, request);
+    const payload = await fetchExecutionStream(endpoint, request, cell);
     cell.status = "success";
     cell.stdout = payload.stdout || "";
     cell.result = payload.result;
@@ -1882,7 +1879,9 @@ function apiFetch(url, options = {}) {
   return fetch(url, { ...options, headers });
 }
 
-async function fetchTerminalStream(url, options, cell) {
+// A cell's output arrives as it is printed (each chunk of a shown stream, each
+// line of a terminal command), then its result.
+async function fetchExecutionStream(url, options, cell) {
   const response = await apiFetch(url, options);
   if (!response.ok) {
     const payload = await response.json();
@@ -1901,12 +1900,12 @@ async function fetchTerminalStream(url, options, cell) {
   });
 
   if (!result) {
-    throw new Error("Terminal response ended before an execution result arrived");
+    throw new Error("The cell's response ended before its result arrived");
   }
   const payload = { ...result };
   delete payload.type;
   if (payload.ok === false) {
-    const error = new Error(payload.error || "Terminal command failed");
+    const error = new Error(payload.error || "Cell execution failed");
     error.payload = payload;
     throw error;
   }
@@ -1952,6 +1951,9 @@ function updateLiveOutput(cell) {
     if (output) {
       output.textContent = cell.stdout;
       output.scrollTop = output.scrollHeight;
+    } else {
+      // A running code cell has no output area until it first prints.
+      updateCellPresentation(cell);
     }
   });
 }

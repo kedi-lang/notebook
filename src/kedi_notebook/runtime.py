@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import asdict, dataclass
@@ -201,6 +201,26 @@ class HostPythonBridge:
         return detail or fallback
 
 
+class _PrintedOutput:
+    """The executor's bridge, which hands what each reply printed to the running cell.
+
+    Every reply of the worker carries the output its request printed, so a cell's output
+    reaches the browser print by print: each chunk of a shown stream as it arrives.
+    """
+
+    def __init__(self, bridge: BridgeRun | HostPythonBridge) -> None:
+        self._bridge = bridge
+        self.sink: Callable[[str], None] | None = None
+
+    def request(self, payload: Mapping[str, Any], *, timeout: float) -> Mapping[str, Any]:
+        response = self._bridge.request(payload, timeout=timeout)
+        stdout = response.get("stdout")
+        sink = self.sink
+        if sink is not None and isinstance(stdout, str) and stdout:
+            sink(stdout)
+        return response
+
+
 def _terminate_process_tree(process: subprocess.Popen[Any]) -> None:
     """Terminate a host process and the children that inherited its pipes.
 
@@ -243,12 +263,14 @@ class NotebookSession:
         self.bridge: BridgeRun | HostPythonBridge
         if mode == "browser":
             self.bridge = BridgeRun(session_id)
-            executor = PyodideExecutor(self.bridge, timeout=_EXECUTION_TIMEOUT)
+            self._printed = _PrintedOutput(self.bridge)
+            executor = PyodideExecutor(self._printed, timeout=_EXECUTION_TIMEOUT)
         else:
             if python is None:
                 raise ValueError("Host execution requires a Python interpreter")
             self.bridge = HostPythonBridge(python.executable, cwd=cwd)
-            executor = PlaygroundExecutor(self.bridge, timeout=_EXECUTION_TIMEOUT)
+            self._printed = _PrintedOutput(self.bridge)
+            executor = PlaygroundExecutor(self._printed, timeout=_EXECUTION_TIMEOUT)
         self._executor = executor
         self._cancellation = RunCancellation()
         try:
@@ -274,13 +296,27 @@ class NotebookSession:
         self._execution_count = 0
         self._last_activity = time.monotonic()
 
-    def execute(self, *, cell_id: str, source: str) -> dict[str, Any]:
+    def execute(
+        self,
+        *,
+        cell_id: str,
+        source: str,
+        on_output: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Run a cell; ``on_output`` receives what it prints as each print arrives.
+
+        The result's ``stdout`` is the cell's whole output: the text passed to ``on_output``
+        is only its live view.
+        """
         with self._execution_lock:
             self._assert_open()
             self.touch()
             self._attempt += 1
             source_name = _notebook_source_name(self.id, self._attempt)
             displays: list[dict[str, object]] = []
+            # Set under the execution lock rather than in a context variable: the cell's
+            # Python also runs from the engine's threads.
+            self._printed.sink = on_output
             try:
                 with (
                     use_run_cancellation(self._cancellation),
@@ -299,6 +335,8 @@ class NotebookSession:
                     }
                 )
                 return payload
+            finally:
+                self._printed.sink = None
             self._execution_count += 1
             return {
                 "ok": True,
@@ -308,6 +346,39 @@ class NotebookSession:
                 "stdout": _truncate_output(self._executor.drain_stdout()),
                 "result": _cell_result(result, displays),
             }
+
+    def stream_execute(self, *, cell_id: str, source: str) -> Generator[dict[str, Any], None, None]:
+        """Run a cell, yielding its output as it is printed and then its result.
+
+        The cell runs whole on its own thread, which enters the cell's cancellation and
+        display scopes; this generator only reads what that thread reports. Closing the
+        generator early leaves the cell running to its end, as an unread result would.
+        """
+        events: Queue[dict[str, Any]] = Queue()  # Unbounded: the cell never waits for a reader.
+        live = _BoundedText(_OUTPUT_LIMIT)
+
+        def printed(text: str) -> None:
+            if accepted := live.append(text):
+                events.put({"type": "output", "stream": "stdout", "text": accepted})
+
+        def run() -> None:
+            try:
+                result = self.execute(cell_id=cell_id, source=source, on_output=printed)
+            except BaseException as exc:  # Thread boundary; a closed session lands here.
+                result = {
+                    "ok": False,
+                    "cellId": cell_id,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "runtimeReset": True,
+                }
+            events.put({"type": "result", **result})
+
+        threading.Thread(target=run, name=f"kedi-notebook-cell-{self.id[:8]}", daemon=True).start()
+        while True:
+            event = events.get()
+            yield event
+            if event["type"] == "result":
+                return
 
     def execute_terminal(self, *, cell_id: str, source: str) -> dict[str, Any]:
         result: dict[str, Any] | None = None

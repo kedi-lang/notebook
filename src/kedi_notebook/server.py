@@ -9,7 +9,7 @@ import os
 import subprocess
 import threading
 import webbrowser
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Generator, Iterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .host_environment import HostEnvironmentProvider
 from .pyright import PyrightServer
-from .runtime import NotebookSession, NotebookSessionManager
+from .runtime import NotebookSessionManager
 from .secrets import NotebookSecretStore
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
@@ -349,19 +349,21 @@ def create_app(
             return _error_response(exc)
 
     @app.post("/api/notebook/sessions/{session_id}/cells/execute")
-    async def execute_cell(session_id: str, payload: ExecuteCellPayload) -> JSONResponse:
+    def execute_cell(session_id: str, payload: ExecuteCellPayload) -> Response:
         try:
             session = manager.get(session_id)
-            result = await asyncio.to_thread(
-                session.execute,
-                cell_id=payload.cell_id,
-                source=payload.source,
-            )
-            if result.get("runtimeReset"):
-                manager.close(session_id)
-            return JSONResponse(result, status_code=200 if result.get("ok") else 400)
         except Exception as exc:  # noqa: BLE001 - API boundary.
             return _error_response(exc)
+
+        return StreamingResponse(
+            _session_events(
+                manager,
+                session_id,
+                session.stream_execute(cell_id=payload.cell_id, source=payload.source),
+            ),
+            media_type="application/x-ndjson",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
     @app.post("/api/notebook/sessions/{session_id}/snapshot")
     async def snapshot_session(session_id: str) -> JSONResponse:
@@ -382,12 +384,10 @@ def create_app(
             return _error_response(exc)
 
         return StreamingResponse(
-            _terminal_events(
+            _session_events(
                 manager,
-                session,
                 session_id,
-                cell_id=payload.cell_id,
-                source=payload.source,
+                session.stream_terminal(cell_id=payload.cell_id, source=payload.source),
             ),
             media_type="application/x-ndjson",
             headers={"X-Content-Type-Options": "nosniff"},
@@ -460,7 +460,7 @@ def create_app(
             return _error_response(exc)
 
         return StreamingResponse(
-            _package_install_events(manager, session, session_id, packages=payload.packages),
+            _session_events(manager, session_id, session.stream_package_install(payload.packages)),
             media_type="application/x-ndjson",
             headers={"X-Content-Type-Options": "nosniff"},
         )
@@ -809,48 +809,23 @@ def _resolve_dotenv_path(raw_path: str, *, cwd: Path) -> Path:
     return resolved
 
 
-def _terminal_events(
+def _session_events(
     manager: NotebookSessionManager,
-    session: NotebookSession,
     session_id: str,
-    *,
-    cell_id: str,
-    source: str,
+    events: Generator[dict[str, Any], None, None],
 ) -> Iterator[str]:
+    """A session's events as NDJSON lines; a result that resets the runtime closes the session."""
     runtime_reset = False
-    iterator = iter(session.stream_terminal(cell_id=cell_id, source=source))
     try:
-        for event in iterator:
+        for event in events:
             runtime_reset = runtime_reset or event.get("runtimeReset") is True
             yield json.dumps(event, separators=(",", ":")) + "\n"
     finally:
-        # A disconnect closes this generator: stop the terminal stream
-        # (releasing the execution lock and terminating the process) instead
-        # of leaving it running, and still apply the runtime reset the
-        # client never read.
-        iterator.close()
-        if runtime_reset:
-            manager.close(session_id)
-
-
-def _package_install_events(
-    manager: NotebookSessionManager,
-    session: NotebookSession,
-    session_id: str,
-    *,
-    packages: Sequence[str],
-) -> Iterator[str]:
-    runtime_reset = False
-    iterator = iter(session.stream_package_install(packages))
-    try:
-        for event in iterator:
-            runtime_reset = runtime_reset or event.get("runtimeReset") is True
-            yield json.dumps(event, separators=(",", ":")) + "\n"
-    finally:
-        # A disconnect closes this generator: stop the install stream
-        # (releasing the execution lock and terminating pip) instead of
-        # leaving it running.
-        iterator.close()
+        # A disconnect closes this generator. Close the session's stream too: a terminal
+        # command or package install stops there (releasing the execution lock and
+        # terminating its process) instead of running on. Still apply the runtime reset
+        # the client never read.
+        events.close()
         if runtime_reset:
             manager.close(session_id)
 

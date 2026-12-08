@@ -46,6 +46,14 @@ class _PassthroughHostEnvironment:
 _PASSTHROUGH_HOST_ENVIRONMENT = _PassthroughHostEnvironment()
 
 
+def _cell_result(response: httpx.Response) -> dict[str, Any]:
+    """The result event of a streamed cell execution, without its type."""
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]["type"] == "result"
+    return {key: value for key, value in events[-1].items() if key != "type"}
+
+
 # Static assets ship inside the kedi_notebook package. Resolve them relative
 # to this file so the suite also runs from the kedi repo root, where CI
 # invokes it as `pytest notebook/tests`, instead of assuming cwd is the
@@ -238,7 +246,7 @@ def test_notebook_api_snapshots_and_restores_kedi_environment_without_secrets(
     assert captured.status_code == 200
     assert "do-not-export-this" not in captured.text
     assert resumed.status_code == 200
-    assert resumed.json()["stdout"] == "42\n"
+    assert _cell_result(resumed)["stdout"] == "42\n"
 
 
 def test_notebook_secret_api_rejects_invalid_name_and_missing_dotenv(tmp_path: Path) -> None:
@@ -1712,10 +1720,109 @@ def test_notebook_api_returns_nan_cell_result_instead_of_failing(
         )
 
     assert nan.status_code == 200
-    assert nan.json()["ok"] is True
-    assert nan.json()["result"] == {"kind": "json", "type": "float", "value": "NaN"}
+    assert _cell_result(nan)["ok"] is True
+    assert _cell_result(nan)["result"] == {"kind": "json", "type": "float", "value": "NaN"}
     assert inf.status_code == 200
-    assert inf.json()["result"] == {"kind": "json", "type": "float", "value": "Infinity"}
+    assert _cell_result(inf)["result"] == {"kind": "json", "type": "float", "value": "Infinity"}
+
+
+def test_cell_output_streams_print_by_print_and_then_the_result(tmp_path: Path) -> None:
+    app = create_app(
+        cwd=tmp_path,
+        explicit_pythons=[sys.executable],
+        host_environment=_PASSTHROUGH_HOST_ENVIRONMENT,
+    )
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        python_id = client.get("/api/notebook/runtimes").json()["host"][0]["id"]
+        session_id = client.post(
+            "/api/notebook/sessions", json={"mode": "host", "pythonId": python_id}
+        ).json()["sessionId"]
+        shown = client.post(
+            f"/api/notebook/sessions/{session_id}/cells/execute",
+            json={"cellId": "shown", "source": "> show: one\n> show: two"},
+        )
+        failed = client.post(
+            f"/api/notebook/sessions/{session_id}/cells/execute",
+            json={"cellId": "failed", "source": "> show: before\n> show: `1 / 0`"},
+        )
+
+    events = [json.loads(line) for line in shown.text.splitlines()]
+    assert [event["type"] for event in events] == ["output", "output", "result"]
+    assert [event["text"] for event in events[:2]] == ["one\n", "two\n"]
+    assert events[-1]["ok"] is True
+    assert events[-1]["stdout"] == "one\ntwo\n"
+    # A failing cell is a streamed result too, after the output it printed.
+    assert failed.status_code == 200
+    result = _cell_result(failed)
+    assert result["ok"] is False
+    assert "ZeroDivisionError" in result["error"]
+    assert result["stdout"] == "before\n"
+
+
+def test_a_shown_stream_reaches_the_cell_output_while_its_call_runs(tmp_path: Path) -> None:
+    from kedi.agent_adapter.adapters.pydantic import PydanticAdapter
+    from pydantic_ai.messages import ModelResponse
+    from pydantic_ai.models.function import FunctionModel
+
+    first_shown = threading.Event()
+
+    async def stream(messages, info):
+        yield "Once"
+        # The rest waits until the cell's output has shown the first chunk: output that
+        # only arrived with the result would fail the call instead.
+        if not await asyncio.to_thread(first_shown.wait, 10):
+            raise AssertionError("The first chunk did not reach the output while the call ran")
+        yield " upon a time."
+
+    def respond(messages, info) -> ModelResponse:
+        raise AssertionError("A Stream[str] call streams its requests")
+
+    manager = NotebookSessionManager(
+        cwd=tmp_path,
+        explicit_pythons=[sys.executable],
+        host_environment=_PASSTHROUGH_HOST_ENVIRONMENT,
+        interactive_options={
+            "adapter": PydanticAdapter(FunctionModel(respond, stream_function=stream))
+        },
+    )
+    session = manager.create(mode="host", python_id=manager.pythons[0].id)
+    events: list[dict[str, Any]] = []
+    try:
+        for event in session.stream_execute(
+            cell_id="story", source="[story: Stream[str]] << Tell a story.\n> show: `story`"
+        ):
+            events.append(event)
+            if event["type"] == "output":
+                first_shown.set()
+    finally:
+        manager.close_all()
+
+    result = events[-1]
+    assert result["type"] == "result"
+    assert result["ok"] is True, result
+    printed = [event["text"] for event in events if event["type"] == "output"]
+    assert printed[0].startswith("Once")
+    assert "".join(printed) == result["stdout"]
+
+
+def test_a_cell_on_a_closed_session_streams_a_failed_result(tmp_path: Path) -> None:
+    manager = NotebookSessionManager(
+        cwd=tmp_path,
+        explicit_pythons=[sys.executable],
+        host_environment=_PASSTHROUGH_HOST_ENVIRONMENT,
+    )
+    session = manager.create(mode="host", python_id=manager.pythons[0].id)
+    manager.close(session.id)
+
+    assert list(session.stream_execute(cell_id="late", source="> show: `1`")) == [
+        {
+            "type": "result",
+            "ok": False,
+            "cellId": "late",
+            "error": "RuntimeError: Notebook session is closed",
+            "runtimeReset": True,
+        }
+    ]
 
 
 # Audit #215 item 7: a forged protocol reply written to fd 1 must be ignored.
@@ -2159,7 +2266,7 @@ def test_browser_terminal_install_output_appears_once(tmp_path: Path) -> None:
 # being pulled and the generator is closed when the stream ends, so the
 # observable behaviour is the generator's close path, tested here directly.
 def test_notebook_terminal_stream_close_applies_runtime_reset(tmp_path: Path) -> None:
-    from kedi_notebook.server import _terminal_events
+    from kedi_notebook.server import _session_events
 
     app = create_app(
         cwd=tmp_path,
@@ -2182,7 +2289,9 @@ def test_notebook_terminal_stream_close_applies_runtime_reset(tmp_path: Path) ->
         yield {"type": "output", "stream": "stdout", "text": "more\n"}
 
     session.stream_terminal = fake_stream_terminal  # type: ignore[method-assign]
-    events = _terminal_events(manager, session, session.id, cell_id="t1", source="!sleep 30")
+    events = _session_events(
+        manager, session.id, session.stream_terminal(cell_id="t1", source="!sleep 30")
+    )
     assert "hello" in next(events)
     assert "runtimeReset" in next(events)
     events.close()  # The disconnect closes the response generator.
@@ -2194,7 +2303,7 @@ def test_notebook_terminal_stream_close_applies_runtime_reset(tmp_path: Path) ->
 def test_notebook_terminal_stream_close_without_reset_keeps_session(
     tmp_path: Path,
 ) -> None:
-    from kedi_notebook.server import _terminal_events
+    from kedi_notebook.server import _session_events
 
     app = create_app(
         cwd=tmp_path,
@@ -2209,7 +2318,9 @@ def test_notebook_terminal_stream_close_without_reset_keeps_session(
         yield {"type": "output", "stream": "stdout", "text": "more\n"}
 
     session.stream_terminal = fake_stream_terminal  # type: ignore[method-assign]
-    events = _terminal_events(manager, session, session.id, cell_id="t1", source="!echo hi")
+    events = _session_events(
+        manager, session.id, session.stream_terminal(cell_id="t1", source="!echo hi")
+    )
     assert "hello" in next(events)
     events.close()
 
