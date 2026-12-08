@@ -86,6 +86,8 @@
 "loop" @keyword
 "task" @keyword
 "await" @keyword
+"session" @keyword
+"close" @keyword
 "send" @keyword
 "interrupt" @keyword
 "task_group" @keyword
