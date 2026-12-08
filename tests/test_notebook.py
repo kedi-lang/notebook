@@ -935,6 +935,64 @@ def test_interrupt_cancels_pending_model_and_allows_new_session(
         engine.shutdown()
 
 
+@pytest.mark.parametrize("running", [True, False], ids=["turn-running", "idle"])
+def test_interrupt_ends_an_open_session(tmp_path: Path, running: bool) -> None:
+    """Interrupting a cell ends the session it opened: while a turn runs, or while a loop
+    waits on the idle session (kedi-lang/kedi#248)."""
+
+    from kedi.agent_adapter.adapters.pydantic import PydanticAdapter
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    replied, cleaned = threading.Event(), threading.Event()
+
+    async def respond(messages, info) -> ModelResponse:
+        if running:
+            replied.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                cleaned.set()
+        replied.set()
+        return ModelResponse(parts=[TextPart("hello")])
+
+    manager = NotebookSessionManager(
+        cwd=tmp_path,
+        explicit_pythons=[sys.executable],
+        host_environment=_PASSTHROUGH_HOST_ENVIRONMENT,
+        interactive_options={"adapter": PydanticAdapter(FunctionModel(respond))},
+    )
+    session = manager.create(mode="host", python_id=manager.pythons[0].id)
+    source = (
+        "> profile: helper:\n  > instructions: Be brief.\n"
+        "> session [chat]: helper:\n  >> Hello.\n"
+        "> loop [event]: `chat`:\n  > show: <`event.kind`>\n"
+        "> close: chat\n"
+    )
+    result: dict[str, object] = {}
+    worker = threading.Thread(
+        target=lambda: result.update(session.execute(cell_id="talk", source=source))
+    )
+    worker.start()
+    try:
+        assert replied.wait(5)
+        if not running:
+            # The loop has shown the turn and waits on the idle session.
+            threading.Event().wait(0.5)
+        manager.close(session.id)
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert result["ok"] is False
+        assert result["runtimeReset"] is True
+        assert "interrupted" in str(result["error"])
+        assert cleaned.is_set() is running
+        fresh = manager.create(mode="host", python_id=manager.pythons[0].id)
+        assert fresh.execute(cell_id="next", source="> show: `41 + 1`")["stdout"] == "42\n"
+    finally:
+        manager.close_all()
+        worker.join(timeout=35)
+
+
 def test_terminal_output_and_result_payloads_are_bounded(tmp_path: Path) -> None:
     manager = NotebookSessionManager(
         cwd=tmp_path,
