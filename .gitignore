@@ -5,3 +5,13 @@
 .venv/
 __pycache__/
 dist/
+
+# Pyodide under Node caches the wheels it downloads next to its index; only the vendored
+# ones are the notebook's, and Hatch leaves what Git ignores out of the package.
+src/kedi_notebook/static/vendor/pyodide/*.whl
+!src/kedi_notebook/static/vendor/pyodide/annotated_types-0.7.0-py3-none-any.whl
+!src/kedi_notebook/static/vendor/pyodide/micropip-0.11.1-py3-none-any.whl
+!src/kedi_notebook/static/vendor/pyodide/pydantic-2.12.5-py3-none-any.whl
+!src/kedi_notebook/static/vendor/pyodide/pydantic_core-2.41.5-cp314-cp314-pyemscripten_2026_0_wasm32.whl
+!src/kedi_notebook/static/vendor/pyodide/typing_extensions-4.15.0-py3-none-any.whl
+!src/kedi_notebook/static/vendor/pyodide/typing_inspection-0.4.2-py3-none-any.whl
