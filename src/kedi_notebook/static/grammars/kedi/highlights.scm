@@ -93,6 +93,11 @@
 "task_group" @keyword
 "process" @keyword
 "map" @keyword
+"judge" @keyword
+"question" @keyword
+"verdict" @keyword
+"threshold" @keyword
+"guards" @keyword
 
 ; ----------------------------------------------------------------
 ; Procedure and type-definition names
@@ -166,6 +171,13 @@
 (evolve_directive name: (identifier) @label)
 (profile_directive name: (identifier) @label)
 (capability_directive name: (identifier) @label)
+(judge_directive name: (identifier) @function)
+(verdict_directive scale: (identifier) @type)
+(verdict_level name: (verdict_level_name) @constant)
+(threshold_directive value: (threshold_plain_value) @constant)
+(threshold_directive value: (inline_python_expr) @string.special)
+(guards_field name: (identifier) @property)
+(guards_field value: (identifier) @function.call)
 (defer_directive value: ["true" "false"] @constant.builtin)
 (subagent_directive name: (identifier) @label)
 (max_agents_directive value: (positive_integer) @number)
