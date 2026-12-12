@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kedi-notebook"
-version = "0.1.7"
+version = "0.1.8"
 description = "Local interactive notebook for the Kedi Programming Language"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,7 +20,7 @@ authors = [
 dependencies = [
     "basedpyright>=1.40.2,<1.41",
     "fastapi>=0.162.0,<0.163",
-    "kedi>=0.2.2,<0.3",
+    "kedi>=0.2.4,<0.3",
     "python-dotenv>=1.2.4,<2",
     "uvicorn>=0.54,<0.55",
 ]
