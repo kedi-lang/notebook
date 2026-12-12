@@ -754,8 +754,8 @@ requires-dist = [
     { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = "==0.2.178" },
     { name = "click", specifier = ">=8.5.0,<9" },
     { name = "cloudpickle", marker = "extra == 'snapshots'", specifier = "==3.1.2" },
-    { name = "codex-auth-helper", marker = "python_full_version >= '3.12' and extra == 'terminal-bench'", specifier = "==2.14.2" },
-    { name = "codex-auth-helper", extras = ["websocket"], marker = "extra == 'codex-model'", specifier = "==2.14.2" },
+    { name = "codex-auth-helper", marker = "python_full_version >= '3.12' and extra == 'terminal-bench'", specifier = "==2.15.1" },
+    { name = "codex-auth-helper", extras = ["websocket"], marker = "extra == 'codex-model'", specifier = "==2.15.1" },
     { name = "docstring-parser", specifier = ">=0.18,<0.19" },
     { name = "dspy", marker = "extra == 'dspy'", specifier = "==3.4.1" },
     { name = "fastapi", marker = "extra == 'playground'", specifier = ">=0.162.0,<0.163" },
@@ -764,17 +764,17 @@ requires-dist = [
     { name = "harbor", extras = ["daytona"], marker = "python_full_version >= '3.12' and extra == 'terminal-bench'", specifier = "==0.25.0" },
     { name = "jsonschema", specifier = ">=4.26,<5" },
     { name = "kedi-notebook", marker = "extra == 'notebook'", editable = "." },
-    { name = "kedi-typesafe", marker = "extra == 'typesafe'", specifier = ">=0.3.6,<0.4" },
-    { name = "langchain", marker = "extra == 'langchain'", specifier = "==1.5.2" },
-    { name = "langchain", marker = "extra == 'langchain-aws'", specifier = "==1.5.2" },
-    { name = "langchain-aws", marker = "extra == 'langchain-aws'", specifier = "==1.10.0" },
+    { name = "kedi-typesafe", marker = "extra == 'typesafe'", specifier = ">=0.3.7,<0.4" },
+    { name = "langchain", marker = "extra == 'langchain'", specifier = "==1.6.0" },
+    { name = "langchain", marker = "extra == 'langchain-aws'", specifier = "==1.6.0" },
+    { name = "langchain-aws", marker = "extra == 'langchain-aws'", specifier = "==1.10.3" },
     { name = "langchain-mcp-adapters", marker = "extra == 'langchain'", specifier = "==0.3.2" },
-    { name = "langchain-openai", marker = "extra == 'langchain'", specifier = "==1.8.6" },
+    { name = "langchain-openai", marker = "extra == 'langchain'", specifier = "==1.8.9" },
     { name = "langchain-openrouter", marker = "extra == 'langchain'", specifier = "==0.3.0" },
     { name = "packaging", specifier = ">=26.3,<27" },
     { name = "prompt-toolkit", specifier = ">=3.0.53,<3.1" },
     { name = "pydantic", specifier = ">=2.14.3,<2.15" },
-    { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.78.0,<2.79" },
+    { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.81.0,<2.82" },
     { name = "pydantic-monty", specifier = "==1.4.0" },
     { name = "pydantic-settings", specifier = ">=2.16.2,<2.17" },
     { name = "pygls", specifier = "==2.1.1" },
@@ -796,22 +796,22 @@ dev = [
     { name = "anthropic", specifier = "==2.6.0" },
     { name = "basedpyright", specifier = "==1.40.2" },
     { name = "claude-agent-sdk", specifier = "==0.2.178" },
-    { name = "codex-auth-helper", extras = ["websocket"], specifier = "==2.14.2" },
+    { name = "codex-auth-helper", extras = ["websocket"], specifier = "==2.15.1" },
     { name = "coverage", specifier = "==7.17.2" },
     { name = "dspy", specifier = "==3.4.1" },
     { name = "groq", specifier = "==1.7.0" },
-    { name = "kedi-decisions", specifier = "==0.1.7" },
+    { name = "kedi-decisions", specifier = "==0.1.8" },
     { name = "kedi-laya", extras = ["pydantic", "langchain"], specifier = "==0.1.2" },
-    { name = "kedi-typesafe", extras = ["all"], specifier = "==0.3.6" },
-    { name = "langchain", specifier = "==1.5.2" },
-    { name = "langchain-anthropic", specifier = "==1.8.0" },
-    { name = "langchain-aws", specifier = "==1.10.0" },
-    { name = "langchain-google-genai", specifier = "==4.4.3" },
+    { name = "kedi-typesafe", extras = ["all"], specifier = "==0.3.7" },
+    { name = "langchain", specifier = "==1.6.0" },
+    { name = "langchain-anthropic", specifier = "==1.9.1" },
+    { name = "langchain-aws", specifier = "==1.10.3" },
+    { name = "langchain-google-genai", specifier = "==4.6.0" },
     { name = "langchain-mcp-adapters", specifier = "==0.3.2" },
-    { name = "langchain-openai", specifier = "==1.8.6" },
+    { name = "langchain-openai", specifier = "==1.8.9" },
     { name = "langchain-openrouter", specifier = "==0.3.0" },
     { name = "pre-commit", specifier = "==4.7.0" },
-    { name = "pydantic-ai", specifier = "==2.78.0" },
+    { name = "pydantic-ai", specifier = "==2.81.0" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "pytest-asyncio", specifier = "==1.4.1.post1" },
     { name = "pytest-cov", specifier = "==7.1.0" },
@@ -1014,7 +1014,7 @@ wheels = [
 
 [[package]]
 name = "pydantic-ai-slim"
-version = "2.78.0"
+version = "2.81.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1027,9 +1027,9 @@ dependencies = [
     { name = "truststore", marker = "sys_platform != 'emscripten'" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/72/73/e90a5bce1effcc5c97162496d66c545209ef42730e117b0ca8ac27499504/pydantic_ai_slim-2.78.0.tar.gz", hash = "sha256:e921976cab32e65fb3bb28e2e323335b87a8a5c393ed415260e599846791c32d", size = 3012486, upload-time = "2026-12-02T17:49:54.748Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8c/3a/5440ef765812e34703e7d0fbd857bf1a36a584e492ff14456f7209c10a3d/pydantic_ai_slim-2.81.0.tar.gz", hash = "sha256:da82c6cf9692ca26893df0e2ac34bf6d78817a8c2c0c4d7ae8986d9acd94732e", size = 3255095, upload-time = "2026-12-11T20:50:58.247Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5a/3c/517f0485239a35dab9c2f3c67aa78d11d103338ed212beb7d9309d1faaec/pydantic_ai_slim-2.78.0-py3-none-any.whl", hash = "sha256:74f2adb129890153e6a1214fb47dd67dbbc33d9d2e51db9eb8e35a145c71e68f", size = 3441308, upload-time = "2026-12-02T17:49:43.252Z" },
+    { url = "https://files.pythonhosted.org/packages/30/66/2e006e8f384d9f81498b57ff3a209d46d664a98ae43ff7e774212b850189/pydantic_ai_slim-2.81.0-py3-none-any.whl", hash = "sha256:986c1049df24ea0a7719c7f8bd3c8c63b8e2e4fc9cfe4dfa1258e5c8e71b7a73", size = 3715449, upload-time = "2026-12-11T20:50:45.022Z" },
 ]
 
 [package.optional-dependencies]
@@ -1176,7 +1176,7 @@ wheels = [
 
 [[package]]
 name = "pydantic-graph"
-version = "2.78.0"
+version = "2.81.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1184,9 +1184,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fe/87/66e4196e887e1120a06f580d32fb509f8b3f4237af5a19565b9d3136b5c1/pydantic_graph-2.78.0.tar.gz", hash = "sha256:14744917eaba962f309bb33fe68e0ba60dfbef52e6f100b36f3b6215a009a2fd", size = 48461, upload-time = "2026-12-02T17:49:57.786Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/60/c3617df3946a4fc553b08bb7e68162113ac42793658068e4f00c1bfcb8fa/pydantic_graph-2.81.0.tar.gz", hash = "sha256:2e4381ff90de47d046d1796ff1a9affa596661a46358abf194f5227b928f38cd", size = 49021, upload-time = "2026-12-11T20:51:02.351Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/44/e2d2c8429eab0bfe546f217df6609368509f409fcf6546c03b226a1c0816/pydantic_graph-2.78.0-py3-none-any.whl", hash = "sha256:1c7c7be460c3220a0337b0ff70ba5d668afcaaca4cdde55be1791475849078ce", size = 55599, upload-time = "2026-12-02T17:49:47.574Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/ba/cdf1d790a246b2eaeb196b355224029a16359ac2971f153b647d8f723ee4/pydantic_graph-2.81.0-py3-none-any.whl", hash = "sha256:97c0ef8675180819065420d54cf9902788774da7da446f1652f615e43933e3e0", size = 56146, upload-time = "2026-12-11T20:50:50.16Z" },
 ]
 
 [[package]]
