@@ -168,3 +168,9 @@ and Pydantic are vendored in the notebook wheel, so browser Python can start
 without downloading its core runtime from a CDN. Packages installed later with
 Micropip may still need network access. Host execution remains usable through
 the fallback editor if Monaco is unavailable.
+
+The browser tests (`tests/test_notebook_browser.py`, with Playwright) load the
+same Monaco. Where jsDelivr cannot be reached, unpack that version's npm package
+(`npm pack monaco-editor@0.55.1`) and set `KEDI_NOTEBOOK_MONACO_DIR` to the
+unpacked `package` directory; the tests then serve Monaco from it. One test
+blocks Monaco on purpose and runs a cell in the fallback editor.

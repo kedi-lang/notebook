@@ -11,6 +11,7 @@ import time
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 import uvicorn
@@ -20,6 +21,45 @@ playwright = pytest.importorskip("playwright.sync_api")
 from kedi_notebook.host_environment import PreparedHostEnvironment  # noqa: E402
 from kedi_notebook.secrets import NotebookSecretStore  # noqa: E402
 from kedi_notebook.server import create_app  # noqa: E402
+
+STATIC = Path(__file__).resolve().parents[1] / "src" / "kedi_notebook" / "static"
+_MONACO = re.search(
+    r"https://cdn\.jsdelivr\.net/npm/monaco-editor@[^/]+/min/",
+    (STATIC / "notebook" / "index.html").read_text(encoding="utf-8"),
+)
+assert _MONACO is not None
+MONACO_CDN = _MONACO.group(0)
+
+
+@pytest.fixture(autouse=True)
+def _local_monaco(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve the pinned Monaco from KEDI_NOTEBOOK_MONACO_DIR when it is set.
+
+    The page loads Monaco from jsDelivr. Where that CDN cannot be reached (offline, a proxy
+    that intercepts TLS), point KEDI_NOTEBOOK_MONACO_DIR at the same version's npm package
+    (``npm pack monaco-editor@<version>``, unpacked) and the browser tests run on it.
+    """
+
+    directory = os.environ.get("KEDI_NOTEBOOK_MONACO_DIR")
+    if not directory:
+        return
+    root = (Path(directory) / "min").resolve()
+    new_page = playwright.Browser.new_page
+
+    def serve(route: Any) -> None:
+        relative = route.request.url[len(MONACO_CDN) :].split("?")[0]
+        path = (root / relative).resolve()
+        if path.is_relative_to(root) and path.is_file():
+            route.fulfill(path=path, headers={"Access-Control-Allow-Origin": "*"})
+        else:
+            route.abort()
+
+    def routed(self: Any, *args: Any, **kwargs: Any) -> Any:
+        page = new_page(self, *args, **kwargs)
+        page.route(f"{MONACO_CDN}**", serve)
+        return page
+
+    monkeypatch.setattr(playwright.Browser, "new_page", routed)
 
 
 class _PassthroughHostEnvironment:
@@ -691,3 +731,34 @@ def test_browser_python_function_is_a_tool(notebook_url: str) -> None:
         run("> show: `calls`")
         playwright.expect(output).to_have_text("['a']", timeout=60_000)
         browser.close()
+
+
+def test_the_plain_editor_runs_cells_when_monaco_cannot_load(notebook_url: str) -> None:
+    """Without the Monaco CDN the notebook falls back to a plain editor that still runs cells."""
+
+    chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    executable = os.environ.get("KEDI_NOTEBOOK_BROWSER")
+    if executable is None and chrome.is_file():
+        executable = str(chrome)
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(
+            headless=True,
+            **({"executable_path": executable} if executable else {}),
+        )
+        try:
+            page = browser.new_page()
+            page.unroute(f"{MONACO_CDN}**")  # drop a local Monaco: this test has none
+            page.route(f"{MONACO_CDN}**", lambda route: route.abort())
+            page.goto(notebook_url, wait_until="networkidle", timeout=120_000)
+            assert page.evaluate("() => globalThis.monaco === undefined")
+            host = page.locator('#runtime-select option[data-mode="host"]').first
+            page.select_option("#runtime-select", host.get_attribute("value"))
+            page.locator("#add-cell").click()
+            cell = page.locator(".cell").nth(1)
+            editor = cell.locator("textarea.kedi-fallback-editor")
+            editor.fill("> show: `40 + 1`")
+            cell.locator('button[aria-label="Run cell"]').click()
+            playwright.expect(cell.locator(".output-content")).to_have_text("41", timeout=30_000)
+            playwright.expect(cell).to_have_class(re.compile(r"\bsuccess\b"))
+        finally:
+            browser.close()
