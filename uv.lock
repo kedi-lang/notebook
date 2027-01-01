@@ -763,7 +763,7 @@ requires-dist = [
     { name = "groq", marker = "extra == 'groq'", specifier = "==1.7.0" },
     { name = "harbor", extras = ["daytona"], marker = "python_full_version >= '3.12' and extra == 'terminal-bench'", specifier = "==0.25.0" },
     { name = "jsonschema", specifier = ">=4.26,<5" },
-    { name = "kedi-durable", marker = "extra == 'durable'", git = "https://github.com/kedi-lang/kedi-durable?branch=durable-execution" },
+    { name = "kedi-durable", marker = "extra == 'durable'", git = "https://github.com/kedi-lang/kedi-durable?branch=main" },
     { name = "kedi-notebook", marker = "extra == 'notebook'", editable = "." },
     { name = "kedi-typesafe", marker = "extra == 'typesafe'", specifier = ">=0.3.9,<0.4" },
     { name = "langchain", marker = "extra == 'langchain'", specifier = "==1.7.1" },
